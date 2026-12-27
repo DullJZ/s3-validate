@@ -132,8 +132,11 @@ func (v *Verifier) secretKey(ctx context.Context, accessKey string, source Signa
 	secretKey, err := v.Credentials.SecretKey(ctx, accessKey)
 	if err != nil {
 		kind := ErrCredentialsProvider
-		if errors.Is(err, ErrInvalidAccessKey) {
+		switch {
+		case errors.Is(err, ErrInvalidAccessKey):
 			kind = ErrInvalidAccessKey
+		case errors.Is(err, ErrConfiguration):
+			kind = ErrConfiguration
 		}
 		return "", &VerificationError{Kind: kind, Source: source, Cause: err}
 	}

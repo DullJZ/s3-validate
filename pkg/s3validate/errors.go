@@ -2,9 +2,12 @@ package s3validate
 
 import "errors"
 
+// ErrInvalidCredential indicates an invalid key or secret supplied to a store.
+var ErrInvalidCredential = errors.New("s3validate: invalid credential: keys and secrets must be non-empty and contain no line breaks")
+
 // Verification error categories can be matched with errors.Is. A credentials
-// provider should return or wrap ErrInvalidAccessKey for an unknown key; other
-// lookup failures are classified as ErrCredentialsProvider.
+// provider should return or wrap ErrInvalidAccessKey for an unknown key or
+// ErrConfiguration for a missing provider. Other failures use ErrCredentialsProvider.
 var (
 	ErrMissingSignature    = errors.New("s3validate: no signature found")
 	ErrMalformedHeader     = errors.New("s3validate: malformed authorization header")

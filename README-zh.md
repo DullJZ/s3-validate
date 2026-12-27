@@ -14,39 +14,33 @@
 ## 安装
 
 ```bash
-go get github.com/DullJZ/s3-validate
+go get github.com/DullJZ/s3-validate/pkg/s3validate
 ```
 
 ## 快速上手
+
+运行前请设置环境变量 `S3_ACCESS_KEY` 和 `S3_SECRET_KEY`。
 
 ```go
 package main
 
 import (
-    "context"
     "errors"
     "log"
     "net/http"
+    "os"
 
-    "github.com/DullJZ/s3-validate"
+    "github.com/DullJZ/s3-validate/pkg/s3validate"
 )
 
-type memoryProvider map[string]string
-
-func (m memoryProvider) SecretKey(ctx context.Context, accessKey string) (string, error) {
-    key, ok := m[accessKey]
-    if !ok {
-        return "", s3validate.ErrInvalidAccessKey
-    }
-    return key, nil
-}
-
 func main() {
-    verifier := &s3validate.Verifier{
-        Credentials: memoryProvider{
-            "AKIDEXAMPLE": "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
-        },
+    store, err := s3validate.NewCredentialStore(map[string]string{
+        os.Getenv("S3_ACCESS_KEY"): os.Getenv("S3_SECRET_KEY"),
+    })
+    if err != nil {
+        log.Fatal(err)
     }
+    verifier := &s3validate.Verifier{Credentials: store}
 
     http.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
         if _, err := verifier.Verify(r.Context(), r); err != nil {
@@ -66,6 +60,18 @@ func main() {
 
 使用 `errors.Is` 判断 `ErrExpired`、`ErrClockSkew`、`ErrSignatureMismatch` 等类别，使用 `errors.As` 获取 `*s3validate.VerificationError` 的 `Kind` 和 `Source`。凭据提供方应为未知密钥返回或包装 `ErrInvalidAccessKey`，其他查询错误归为 `ErrCredentialsProvider`。原始错误可能包含内部信息，不应直接返回客户端。
 
+### 内存凭证管理
+
+`NewCredentialStore(map[string]string) (*CredentialStore, error)` 每次创建独立实例。多个 `Verifier` 只有显式使用同一个 `*CredentialStore` 才会共享更新。`SecretKey(ctx, ak)` 实现 `CredentialsProvider` 接口，找不到访问密钥时返回 `ErrInvalidAccessKey`。
+
+- `Set(ak, sk string) error` 新增凭证或轮换密钥；`Delete(ak string) bool` 返回是否删除了已有凭证。
+- `Replace(map[string]string) error` 原子替换全部凭证。零值 `CredentialStore` 或传给构造函数、`Replace` 的 `nil` 或空 map 都表示拒绝所有请求。
+- `Has(string) bool` 判断访问密钥是否存在；`Len() int` 返回凭证数量。
+
+访问密钥和秘密密钥均不能为空或包含 `\r`、`\n`。构造函数、`Set` 和 `Replace` 遇到无效凭证时返回 `ErrInvalidCredential`，不会改变已有快照。构造函数和 `Replace` 会复制输入 map，复制期间调用方不得修改它。
+
+读写可并发进行。每次查询只读取一个完整快照，更新前已开始的查询仍可能使用旧快照完成。
+
 ### 自定义行为
 
 - **AllowedClockSkew** —— 设置 `Verifier.AllowedClockSkew`，自定义允许的时间偏移（默认为 5 分钟）。
@@ -83,6 +89,8 @@ func main() {
 
 ```bash
 go test ./...
+go test -race ./...
+go test -run '^$' -bench CredentialStore -benchmem ./...
 ```
 
 ## 许可证

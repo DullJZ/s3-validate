@@ -19,34 +19,28 @@ go get github.com/DullJZ/s3-validate/pkg/s3validate
 
 ## Quick Start
 
+Set `S3_ACCESS_KEY` and `S3_SECRET_KEY` in the environment before running this example.
+
 ```go
 package main
 
 import (
-    "context"
     "errors"
     "log"
     "net/http"
+    "os"
 
     "github.com/DullJZ/s3-validate/pkg/s3validate"
 )
 
-type memoryProvider map[string]string
-
-func (m memoryProvider) SecretKey(ctx context.Context, accessKey string) (string, error) {
-    key, ok := m[accessKey]
-    if !ok {
-        return "", s3validate.ErrInvalidAccessKey
-    }
-    return key, nil
-}
-
 func main() {
-    verifier := &s3validate.Verifier{
-        Credentials: memoryProvider{
-            "AKIDEXAMPLE": "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
-        },
+    store, err := s3validate.NewCredentialStore(map[string]string{
+        os.Getenv("S3_ACCESS_KEY"): os.Getenv("S3_SECRET_KEY"),
+    })
+    if err != nil {
+        log.Fatal(err)
     }
+    verifier := &s3validate.Verifier{Credentials: store}
 
     http.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
         result, err := verifier.Verify(r.Context(), r)
@@ -71,6 +65,18 @@ func main() {
 ```
 
 Use `errors.Is` to match `ErrExpired`, `ErrClockSkew`, or `ErrSignatureMismatch`, and `errors.As` to inspect `Kind` and `Source` on `*s3validate.VerificationError`. Providers should return or wrap `ErrInvalidAccessKey` for unknown keys; other lookup errors become `ErrCredentialsProvider`. Do not send raw diagnostic errors to clients.
+
+### In-memory credentials
+
+`NewCredentialStore(map[string]string) (*CredentialStore, error)` creates an independent store each time. To share updates, explicitly assign the same `*CredentialStore` to multiple verifiers. Its `SecretKey(ctx, ak)` method implements `CredentialsProvider` and returns `ErrInvalidAccessKey` for unknown keys.
+
+- `Set(ak, sk string) error` adds a key or rotates its secret. `Delete(ak string) bool` reports whether it removed a key.
+- `Replace(map[string]string) error` atomically replaces all credentials. A zero-value `CredentialStore` or a nil or empty map passed to the constructor or `Replace` denies all requests.
+- `Has(string) bool` checks for an access key. `Len() int` counts credentials.
+
+Access keys and secrets must be nonempty and contain neither `\r` nor `\n`. The constructor, `Set`, and `Replace` return `ErrInvalidCredential` for invalid input without changing any existing snapshot. The constructor and `Replace` copy the input map; do not mutate it during the copy.
+
+Reads can run concurrently with updates. Each lookup sees one complete snapshot; in-flight lookups may finish using the previous snapshot.
 
 ### Customising behaviour
 
@@ -101,6 +107,8 @@ The project includes two comprehensive test suites:
 Run all tests:
 ```bash
 go test ./...
+go test -race ./...
+go test -run '^$' -bench CredentialStore -benchmem ./...
 ```
 
 All tests pass, confirming the library produces identical results to AWS official implementation.
