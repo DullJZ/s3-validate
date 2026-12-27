@@ -24,7 +24,7 @@ package main
 
 import (
     "context"
-    "fmt"
+    "errors"
     "log"
     "net/http"
 
@@ -36,7 +36,7 @@ type memoryProvider map[string]string
 func (m memoryProvider) SecretKey(ctx context.Context, accessKey string) (string, error) {
     key, ok := m[accessKey]
     if !ok {
-        return "", fmt.Errorf("未知的访问密钥 %s", accessKey)
+        return "", s3validate.ErrInvalidAccessKey
     }
     return key, nil
 }
@@ -50,7 +50,11 @@ func main() {
 
     http.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
         if _, err := verifier.Verify(r.Context(), r); err != nil {
-            http.Error(w, err.Error(), http.StatusUnauthorized)
+            if errors.Is(err, s3validate.ErrCredentialsProvider) || errors.Is(err, s3validate.ErrConfiguration) {
+                http.Error(w, "Internal error", http.StatusInternalServerError)
+                return
+            }
+            http.Error(w, "Access denied", http.StatusForbidden)
             return
         }
         w.WriteHeader(http.StatusOK)
@@ -59,6 +63,8 @@ func main() {
     log.Fatal(http.ListenAndServe(":8080", nil))
 }
 ```
+
+使用 `errors.Is` 判断 `ErrExpired`、`ErrClockSkew`、`ErrSignatureMismatch` 等类别，使用 `errors.As` 获取 `*s3validate.VerificationError` 的 `Kind` 和 `Source`。凭据提供方应为未知密钥返回或包装 `ErrInvalidAccessKey`，其他查询错误归为 `ErrCredentialsProvider`。原始错误可能包含内部信息，不应直接返回客户端。
 
 ### 自定义行为
 

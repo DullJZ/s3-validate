@@ -24,7 +24,7 @@ package main
 
 import (
     "context"
-    "fmt"
+    "errors"
     "log"
     "net/http"
 
@@ -36,7 +36,7 @@ type memoryProvider map[string]string
 func (m memoryProvider) SecretKey(ctx context.Context, accessKey string) (string, error) {
     key, ok := m[accessKey]
     if !ok {
-        return "", fmt.Errorf("unknown access key %s", accessKey)
+        return "", s3validate.ErrInvalidAccessKey
     }
     return key, nil
 }
@@ -51,7 +51,11 @@ func main() {
     http.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
         result, err := verifier.Verify(r.Context(), r)
         if err != nil {
-            http.Error(w, err.Error(), http.StatusUnauthorized)
+            if errors.Is(err, s3validate.ErrCredentialsProvider) || errors.Is(err, s3validate.ErrConfiguration) {
+                http.Error(w, "Internal error", http.StatusInternalServerError)
+                return
+            }
+            http.Error(w, "Access denied", http.StatusForbidden)
             return
         }
 
@@ -65,6 +69,8 @@ func main() {
     log.Fatal(http.ListenAndServe(":8080", nil))
 }
 ```
+
+Use `errors.Is` to match `ErrExpired`, `ErrClockSkew`, or `ErrSignatureMismatch`, and `errors.As` to inspect `Kind` and `Source` on `*s3validate.VerificationError`. Providers should return or wrap `ErrInvalidAccessKey` for unknown keys; other lookup errors become `ErrCredentialsProvider`. Do not send raw diagnostic errors to clients.
 
 ### Customising behaviour
 

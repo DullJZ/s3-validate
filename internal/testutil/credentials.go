@@ -2,7 +2,8 @@ package testutil
 
 import (
 	"context"
-	"fmt"
+
+	"github.com/DullJZ/s3-validate/pkg/s3validate"
 )
 
 // StaticCredentials provides a simple in-memory credentials store for testing.
@@ -13,5 +14,5 @@ func (s StaticCredentials) SecretKey(ctx context.Context, accessKey string) (str
 	if key, ok := s[accessKey]; ok {
 		return key, nil
 	}
-	return "", fmt.Errorf("unknown access key %s", accessKey)
+	return "", s3validate.ErrInvalidAccessKey
 }

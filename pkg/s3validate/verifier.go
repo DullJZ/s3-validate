@@ -13,31 +13,36 @@ import (
 // Verify returns a Result describing the signer on success.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (*Result, error) {
 	if v == nil {
-		return nil, errors.New("s3validate: verifier is nil")
+		return nil, &VerificationError{Kind: ErrConfiguration, Cause: errors.New("s3validate: verifier is nil")}
 	}
 	if v.Credentials == nil {
-		return nil, errors.New("s3validate: credentials provider is nil")
+		return nil, &VerificationError{Kind: ErrConfiguration, Cause: errors.New("s3validate: credentials provider is nil")}
 	}
 
 	source, sigData, err := extractSignatureData(r)
 	if err != nil {
-		return nil, err
+		for _, kind := range []error{ErrMissingSignature, ErrInvalidDate, ErrInvalidExpires} {
+			if errors.Is(err, kind) {
+				return nil, &VerificationError{Kind: kind, Source: source, Cause: err}
+			}
+		}
+		return nil, malformed(source, err)
 	}
 
 	accessKey, scopeDate, scopeRegion, scopeService, scopeTerm, err := parseCredentialScope(sigData.Credential)
 	if err != nil {
-		return nil, err
+		return nil, malformed(source, err)
 	}
 	if scopeService != Service {
-		return nil, fmt.Errorf("s3validate: unsupported service %q", scopeService)
+		return nil, malformed(source, fmt.Errorf("s3validate: unsupported service %q", scopeService))
 	}
 	if scopeTerm != "aws4_request" {
-		return nil, fmt.Errorf("s3validate: unexpected credential termination %q", scopeTerm)
+		return nil, malformed(source, fmt.Errorf("s3validate: unexpected credential termination %q", scopeTerm))
 	}
 
 	amzDate, err := time.Parse("20060102T150405Z", sigData.AmzDate)
 	if err != nil {
-		return nil, fmt.Errorf("s3validate: invalid X-Amz-Date %q: %w", sigData.AmzDate, err)
+		return nil, &VerificationError{Kind: ErrInvalidDate, Source: source, Cause: fmt.Errorf("s3validate: invalid X-Amz-Date %q: %w", sigData.AmzDate, err)}
 	}
 
 	now := v.now()
@@ -46,24 +51,28 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (*Result, error)
 		allowedSkew = 5 * time.Minute
 	}
 	if amzDate.After(now.Add(allowedSkew)) {
-		return nil, errors.New("s3validate: signature time outside allowed clock skew")
+		return nil, &VerificationError{Kind: ErrClockSkew, Source: source}
 	}
 	if source == SignatureSourceQuery {
 		if now.After(amzDate.Add(sigData.Expires)) {
-			return nil, errors.New("s3validate: presigned URL has expired")
+			return nil, &VerificationError{Kind: ErrExpired, Source: source}
 		}
 	} else if amzDate.Before(now.Add(-allowedSkew)) {
-		return nil, errors.New("s3validate: signature time outside allowed clock skew")
+		return nil, &VerificationError{Kind: ErrClockSkew, Source: source}
 	}
 
 	secretKey, err := v.Credentials.SecretKey(ctx, accessKey)
 	if err != nil {
-		return nil, fmt.Errorf("s3validate: fetching secret for access key %q failed: %w", accessKey, err)
+		kind := ErrCredentialsProvider
+		if errors.Is(err, ErrInvalidAccessKey) {
+			kind = ErrInvalidAccessKey
+		}
+		return nil, &VerificationError{Kind: kind, Source: source, Cause: err}
 	}
 
 	canonicalReqHash, signedHeaders, err := buildCanonicalRequestHash(r, sigData.SignedHeaders, sigData.PayloadHash, source)
 	if err != nil {
-		return nil, err
+		return nil, malformed(source, err)
 	}
 
 	stringToSign := buildStringToSign(sigData.AmzDate, sigData.CredentialScope(), canonicalReqHash)
@@ -71,7 +80,7 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (*Result, error)
 
 	expected := hmacSHA256(signingKey, stringToSign)
 	if !hmac.Equal(expected, sigData.SignatureBytes) {
-		return nil, errors.New("s3validate: signature mismatch")
+		return nil, &VerificationError{Kind: ErrSignatureMismatch, Source: source}
 	}
 
 	return &Result{

@@ -26,21 +26,21 @@ func extractSignatureData(r *http.Request) (SignatureSource, signatureData, erro
 		}
 		data.AmzDate = headerOrSingle(r.Header, "x-amz-date")
 		if data.AmzDate == "" {
-			return SignatureSourceHeader, signatureData{}, errors.New("s3validate: missing X-Amz-Date header")
+			return SignatureSourceHeader, signatureData{}, fmt.Errorf("%w: missing X-Amz-Date header", ErrInvalidDate)
 		}
 		return SignatureSourceHeader, data, nil
 	}
 
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return SignatureSourceQuery, signatureData{}, errors.New("s3validate: malformed presigned query")
+		return SignatureSourceQuery, signatureData{}, fmt.Errorf("%w: %w", ErrMalformedQuery, err)
 	}
 	if q.Has("X-Amz-Signature") || q.Has("X-Amz-Algorithm") || q.Has("X-Amz-Credential") {
 		data, err := parsePresignQuery(q)
 		return SignatureSourceQuery, data, err
 	}
 
-	return SignatureSourceHeader, signatureData{}, errors.New("s3validate: no signature found")
+	return SignatureSourceHeader, signatureData{}, ErrMissingSignature
 }
 
 // parseAuthorizationHeader parses the Authorization header for signature components.
@@ -92,7 +92,14 @@ func parsePresignQuery(q url.Values) (signatureData, error) {
 	for _, key := range []string{"X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature"} {
 		values := q[key]
 		if len(values) != 1 || values[0] == "" {
-			return signatureData{}, fmt.Errorf("s3validate: expected exactly one non-empty %s", key)
+			kind := ErrMalformedQuery
+			switch key {
+			case "X-Amz-Date":
+				kind = ErrInvalidDate
+			case "X-Amz-Expires":
+				kind = ErrInvalidExpires
+			}
+			return signatureData{}, fmt.Errorf("%w: expected exactly one non-empty %s", kind, key)
 		}
 	}
 	if q.Get("X-Amz-Algorithm") != Algorithm {
@@ -127,7 +134,7 @@ func parsePresignExpires(value string) (time.Duration, error) {
 	const maxExpires = 7 * 24 * 60 * 60
 	seconds, err := strconv.ParseUint(value, 10, 32)
 	if err != nil || seconds == 0 || seconds > maxExpires {
-		return 0, errors.New("s3validate: X-Amz-Expires must be an integer from 1 to 604800 seconds")
+		return 0, fmt.Errorf("%w: X-Amz-Expires must be an integer from 1 to 604800 seconds", ErrInvalidExpires)
 	}
 	return time.Duration(seconds) * time.Second, nil
 }

@@ -2,6 +2,7 @@ package test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -292,7 +293,7 @@ func TestAWSSDKPresignedURL(t *testing.T) {
 			}
 
 			now = fixedTime.Add(tt.expires + time.Second)
-			if _, err := verifier.Verify(context.Background(), verifyReq); err == nil || !strings.Contains(err.Error(), "presigned URL has expired") {
+			if _, err := verifier.Verify(context.Background(), verifyReq); !errors.Is(err, s3validate.ErrExpired) {
 				t.Fatalf("expected expiration error, got %v", err)
 			}
 		})

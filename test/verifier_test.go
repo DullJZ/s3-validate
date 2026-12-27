@@ -2,6 +2,7 @@ package test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -84,8 +85,8 @@ func TestVerifyExpiredPresign(t *testing.T) {
 		},
 	}
 
-	if _, err := verifier.Verify(context.Background(), req); err == nil {
-		t.Fatal("expected expiration error")
+	if _, err := verifier.Verify(context.Background(), req); !errors.Is(err, s3validate.ErrExpired) {
+		t.Fatalf("expected expiration error, got %v", err)
 	}
 }
 
@@ -96,8 +97,8 @@ func TestMissingSignature(t *testing.T) {
 	}
 
 	verifier := &s3validate.Verifier{Credentials: testutil.StaticCredentials{"AKID": "secret"}}
-	if _, err := verifier.Verify(context.Background(), req); err == nil {
-		t.Fatal("expected error for missing signature")
+	if _, err := verifier.Verify(context.Background(), req); !errors.Is(err, s3validate.ErrMissingSignature) {
+		t.Fatalf("expected missing signature, got %v", err)
 	}
 }
 
