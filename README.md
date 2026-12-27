@@ -77,6 +77,12 @@ Use `errors.Is` to match `ErrExpired`, `ErrClockSkew`, or `ErrSignatureMismatch`
 - **Allowed clock skew** — override `Verifier.AllowedClockSkew` (defaults to 5 minutes).
 - **Custom clock source** — set `Verifier.Now` for deterministic tests.
 
+### Legacy S3 SigV2 (off by default)
+
+Set `AllowSigV2 bool` to `true` on `Verifier` to accept inbound SigV2 requests. `Authorization` header signatures use `Date` or `x-amz-date`; presigned URLs use `Expires` as an absolute Unix timestamp in seconds.
+
+Leave `SigV2Bucket func(*http.Request) string` nil for path-style requests. For virtual-hosted requests, return the bucket name from trusted routing data. The verifier never retries failed SigV4 verification as SigV2. SigV2 verification does not validate the request body.
+
 ## Project Structure
 
 ```

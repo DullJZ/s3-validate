@@ -14,7 +14,7 @@ import (
 )
 
 // extractSignatureData extracts signature components from the request.
-func extractSignatureData(r *http.Request) (SignatureSource, signatureData, error) {
+func extractSignatureData(r *http.Request, q url.Values) (SignatureSource, signatureData, error) {
 	if auth := r.Header.Get("Authorization"); auth != "" {
 		data, err := parseAuthorizationHeader(auth)
 		if err != nil {
@@ -31,10 +31,6 @@ func extractSignatureData(r *http.Request) (SignatureSource, signatureData, erro
 		return SignatureSourceHeader, data, nil
 	}
 
-	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		return SignatureSourceQuery, signatureData{}, fmt.Errorf("%w: %w", ErrMalformedQuery, err)
-	}
 	if q.Has("X-Amz-Signature") || q.Has("X-Amz-Algorithm") || q.Has("X-Amz-Credential") {
 		data, err := parsePresignQuery(q)
 		return SignatureSourceQuery, data, err

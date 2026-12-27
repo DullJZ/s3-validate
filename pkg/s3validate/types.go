@@ -2,6 +2,7 @@ package s3validate
 
 import (
 	"context"
+	"net/http"
 	"time"
 )
 
@@ -17,9 +18,14 @@ type CredentialsProvider interface {
 	SecretKey(ctx context.Context, accessKey string) (string, error)
 }
 
-// Verifier validates incoming S3 SigV4 signed requests.
+// Verifier validates S3 SigV4 requests and optionally legacy SigV2 requests.
 type Verifier struct {
 	Credentials CredentialsProvider
+	// AllowSigV2 opts in to legacy S3 header and presigned URL authentication.
+	AllowSigV2 bool
+	// SigV2Bucket returns the virtual-host bucket from trusted routing data.
+	// Leave nil or return an empty string for path-style requests.
+	SigV2Bucket func(*http.Request) string
 	// AllowedClockSkew bounds Header signature age and future timestamps for
 	// either signature source. Defaults to 5 minutes.
 	AllowedClockSkew time.Duration
@@ -29,11 +35,12 @@ type Verifier struct {
 
 // Result describes the identity extracted from a valid signature.
 type Result struct {
-	AccessKey       string
-	ScopeDate       string
-	ScopeRegion     string
-	SignedHeaders   []string
-	SignatureSource SignatureSource
+	AccessKey        string
+	ScopeDate        string
+	ScopeRegion      string
+	SignedHeaders    []string
+	SignatureSource  SignatureSource
+	SignatureVersion int // 2 or 4; ScopeDate and ScopeRegion are SigV4-only.
 }
 
 // SignatureSource indicates where the signature was extracted from.
