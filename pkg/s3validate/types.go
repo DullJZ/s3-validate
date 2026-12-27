@@ -20,8 +20,8 @@ type CredentialsProvider interface {
 // Verifier validates incoming S3 SigV4 signed requests.
 type Verifier struct {
 	Credentials CredentialsProvider
-	// AllowedClockSkew defines how far the request timestamp
-	// may drift from the verifier's clock. Defaults to 5 minutes.
+	// AllowedClockSkew bounds Header signature age and future timestamps for
+	// either signature source. Defaults to 5 minutes.
 	AllowedClockSkew time.Duration
 	// Now allows overriding the source of current time. Useful for tests.
 	Now func() time.Time
@@ -54,8 +54,7 @@ type signatureData struct {
 	SignatureBytes []byte
 	PayloadHash    string
 	AmzDate        string
-	Expires        string
-	source         SignatureSource
+	Expires        time.Duration
 }
 
 // CredentialScope returns the credential scope string from signature data.

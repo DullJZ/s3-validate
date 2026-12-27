@@ -39,17 +39,28 @@ func canonicalizeHeaders(r *http.Request, signedHeaders []string) (headerCanonic
 		lowerSigned[i] = strings.ToLower(strings.TrimSpace(h))
 	}
 	sort.Strings(lowerSigned)
+	if i := sort.SearchStrings(lowerSigned, "host"); i == len(lowerSigned) || lowerSigned[i] != "host" {
+		return headerCanonicalization{}, fmt.Errorf("s3validate: host must be in SignedHeaders")
+	}
 
 	headerMap := make(map[string][]string)
 	for key, values := range r.Header {
-		lowerKey := strings.ToLower(key)
-		headerMap[lowerKey] = append([]string{}, values...)
+		headerMap[strings.ToLower(key)] = values
 	}
-	if host := r.Host; host != "" {
+	// net/http promotes Host and Content-Length out of the usual header map.
+	delete(headerMap, "host")
+	host := r.Host
+	if host == "" {
+		host = r.URL.Host
+	}
+	if host != "" {
 		headerMap["host"] = []string{host}
 	}
-	// Content-Length is a special case - it's not in r.Header but in r.ContentLength
-	if r.ContentLength > 0 {
+	// A zero ContentLength is ambiguous without an explicit header; a negative
+	// value means the length is unknown (for example with chunked transfer).
+	explicitLength := headerMap["content-length"]
+	delete(headerMap, "content-length")
+	if r.ContentLength > 0 || (r.ContentLength == 0 && len(explicitLength) == 1 && explicitLength[0] == "0") {
 		headerMap["content-length"] = []string{strconv.FormatInt(r.ContentLength, 10)}
 	}
 
@@ -57,7 +68,7 @@ func canonicalizeHeaders(r *http.Request, signedHeaders []string) (headerCanonic
 
 	for _, header := range lowerSigned {
 		values, ok := headerMap[header]
-		if !ok {
+		if !ok || len(values) == 0 {
 			return headerCanonicalization{}, fmt.Errorf("s3validate: missing signed header %q", header)
 		}
 		cleaned := canonicalizeHeaderValues(values)
@@ -82,7 +93,6 @@ func canonicalizeHeaderValues(values []string) []string {
 		v = strings.Join(strings.Fields(v), " ")
 		cleaned[i] = v
 	}
-	sort.Strings(cleaned)
 	return cleaned
 }
 

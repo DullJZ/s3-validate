@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // extractSignatureData extracts signature components from the request.
@@ -18,8 +20,10 @@ func extractSignatureData(r *http.Request) (SignatureSource, signatureData, erro
 		if err != nil {
 			return SignatureSourceHeader, signatureData{}, err
 		}
-		data.source = SignatureSourceHeader
-		data.PayloadHash = payloadHashFromHeader(r, data.SignedHeaders)
+		data.PayloadHash, err = payloadHashFromHeader(r.Header)
+		if err != nil {
+			return SignatureSourceHeader, signatureData{}, err
+		}
 		data.AmzDate = headerOrSingle(r.Header, "x-amz-date")
 		if data.AmzDate == "" {
 			return SignatureSourceHeader, signatureData{}, errors.New("s3validate: missing X-Amz-Date header")
@@ -27,13 +31,13 @@ func extractSignatureData(r *http.Request) (SignatureSource, signatureData, erro
 		return SignatureSourceHeader, data, nil
 	}
 
-	if sig := r.URL.Query().Get("X-Amz-Signature"); sig != "" {
-		data, err := parsePresignQuery(r.URL)
-		if err != nil {
-			return SignatureSourceQuery, signatureData{}, err
-		}
-		data.source = SignatureSourceQuery
-		return SignatureSourceQuery, data, nil
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return SignatureSourceQuery, signatureData{}, errors.New("s3validate: malformed presigned query")
+	}
+	if q.Has("X-Amz-Signature") || q.Has("X-Amz-Algorithm") || q.Has("X-Amz-Credential") {
+		data, err := parsePresignQuery(q)
+		return SignatureSourceQuery, data, err
 	}
 
 	return SignatureSourceHeader, signatureData{}, errors.New("s3validate: no signature found")
@@ -84,28 +88,24 @@ func parseAuthorizationHeader(header string) (signatureData, error) {
 }
 
 // parsePresignQuery parses signature components from presigned URL query parameters.
-func parsePresignQuery(u *url.URL) (signatureData, error) {
-	q := u.Query()
-	cred := q.Get("X-Amz-Credential")
-	if cred == "" {
-		return signatureData{}, errors.New("s3validate: missing X-Amz-Credential")
+func parsePresignQuery(q url.Values) (signatureData, error) {
+	for _, key := range []string{"X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature"} {
+		values := q[key]
+		if len(values) != 1 || values[0] == "" {
+			return signatureData{}, fmt.Errorf("s3validate: expected exactly one non-empty %s", key)
+		}
 	}
-	signedHeaders := q.Get("X-Amz-SignedHeaders")
-	if signedHeaders == "" {
-		return signatureData{}, errors.New("s3validate: missing X-Amz-SignedHeaders")
+	if q.Get("X-Amz-Algorithm") != Algorithm {
+		return signatureData{}, errors.New("s3validate: unsupported X-Amz-Algorithm")
 	}
-	sig := q.Get("X-Amz-Signature")
-	if sig == "" {
-		return signatureData{}, errors.New("s3validate: missing X-Amz-Signature")
-	}
-	amzDate := q.Get("X-Amz-Date")
-	if amzDate == "" {
-		return signatureData{}, errors.New("s3validate: missing X-Amz-Date")
+	expires, err := parsePresignExpires(q.Get("X-Amz-Expires"))
+	if err != nil {
+		return signatureData{}, err
 	}
 
-	sigBytes, err := hex.DecodeString(sig)
-	if err != nil {
-		return signatureData{}, fmt.Errorf("s3validate: invalid signature encoding: %w", err)
+	sigBytes, err := hex.DecodeString(q.Get("X-Amz-Signature"))
+	if err != nil || len(sigBytes) != sha256.Size {
+		return signatureData{}, errors.New("s3validate: invalid X-Amz-Signature encoding or length")
 	}
 
 	payloadHash := q.Get("X-Amz-Content-Sha256")
@@ -114,14 +114,22 @@ func parsePresignQuery(u *url.URL) (signatureData, error) {
 	}
 
 	return signatureData{
-		Credential:     cred,
-		SignedHeaders:  strings.Split(signedHeaders, ";"),
-		Signature:      sig,
+		Credential:     q.Get("X-Amz-Credential"),
+		SignedHeaders:  strings.Split(q.Get("X-Amz-SignedHeaders"), ";"),
 		SignatureBytes: sigBytes,
 		PayloadHash:    payloadHash,
-		AmzDate:        amzDate,
-		Expires:        q.Get("X-Amz-Expires"),
+		AmzDate:        q.Get("X-Amz-Date"),
+		Expires:        expires,
 	}, nil
+}
+
+func parsePresignExpires(value string) (time.Duration, error) {
+	const maxExpires = 7 * 24 * 60 * 60
+	seconds, err := strconv.ParseUint(value, 10, 32)
+	if err != nil || seconds == 0 || seconds > maxExpires {
+		return 0, errors.New("s3validate: X-Amz-Expires must be an integer from 1 to 604800 seconds")
+	}
+	return time.Duration(seconds) * time.Second, nil
 }
 
 // parseCredentialScope parses the credential string into its components.
@@ -146,15 +154,16 @@ func headerOrSingle(h http.Header, key string) string {
 	return values[0]
 }
 
-// payloadHashFromHeader extracts the payload hash from headers if signed.
-func payloadHashFromHeader(r *http.Request, signedHeaders []string) string {
-	// x-amz-content-sha256 must be part of signed headers for SDKs.
-	for _, h := range signedHeaders {
-		if strings.EqualFold(h, "x-amz-content-sha256") {
-			return headerOrSingle(r.Header, "x-amz-content-sha256")
-		}
+// payloadHashFromHeader extracts HashedPayload independently of SignedHeaders.
+func payloadHashFromHeader(h http.Header) (string, error) {
+	values := h.Values("x-amz-content-sha256")
+	if len(values) == 0 {
+		return "UNSIGNED-PAYLOAD", nil
 	}
-	return "UNSIGNED-PAYLOAD"
+	if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+		return "", errors.New("s3validate: expected one non-empty X-Amz-Content-Sha256 header")
+	}
+	return strings.TrimSpace(values[0]), nil
 }
 
 // buildStringToSign constructs the string that will be signed.

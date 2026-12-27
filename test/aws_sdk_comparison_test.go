@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -230,7 +231,11 @@ func TestAWSSDKPresignedURL(t *testing.T) {
 				t.Fatalf("failed to create request: %v", err)
 			}
 
-			// Create presigned URL using AWS SDK
+			// PresignHTTP signs the expiry supplied by the caller.
+			seconds := strconv.FormatInt(int64(tt.expires/time.Second), 10)
+			query := req.URL.Query()
+			query.Set("X-Amz-Expires", seconds)
+			req.URL.RawQuery = query.Encode()
 			creds := aws.Credentials{
 				AccessKeyID:     accessKey,
 				SecretAccessKey: secretKey,
@@ -258,13 +263,14 @@ func TestAWSSDKPresignedURL(t *testing.T) {
 				t.Fatalf("failed to create verify request: %v", err)
 			}
 			verifyReq.Host = verifyReq.URL.Host
+			if got := verifyReq.URL.Query().Get("X-Amz-Expires"); got != seconds {
+				t.Fatalf("X-Amz-Expires = %q, want %q", got, seconds)
+			}
 
-			// Verify using our library
+			now := fixedTime.Add(tt.expires - time.Second)
 			verifier := &s3validate.Verifier{
 				Credentials: testutil.StaticCredentials{accessKey: secretKey},
-				Now: func() time.Time {
-					return fixedTime
-				},
+				Now:         func() time.Time { return now },
 			}
 
 			result, err := verifier.Verify(context.Background(), verifyReq)
@@ -285,7 +291,10 @@ func TestAWSSDKPresignedURL(t *testing.T) {
 				t.Errorf("expected signature source query, got %v", result.SignatureSource)
 			}
 
-			t.Logf("✓ Successfully verified AWS SDK presigned URL")
+			now = fixedTime.Add(tt.expires + time.Second)
+			if _, err := verifier.Verify(context.Background(), verifyReq); err == nil || !strings.Contains(err.Error(), "presigned URL has expired") {
+				t.Fatalf("expected expiration error, got %v", err)
+			}
 		})
 	}
 }

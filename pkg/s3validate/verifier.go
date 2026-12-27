@@ -6,12 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 )
 
-// Verify validates the given request against the SigV4 algorithm.
-// The request body must not be consumed prior to calling Verify.
+// Verify validates the SigV4 request signature without reading the body.
 // Verify returns a Result describing the signer on success.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (*Result, error) {
 	if v == nil {
@@ -43,26 +41,18 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (*Result, error)
 	}
 
 	now := v.now()
-
-	// Enforce expiration for presigned requests.
-	if source == SignatureSourceQuery && sigData.Expires != "" {
-		expires, err := strconv.ParseInt(sigData.Expires, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("s3validate: invalid X-Amz-Expires %q", sigData.Expires)
-		}
-		if expires < 0 {
-			return nil, fmt.Errorf("s3validate: negative X-Amz-Expires %q", sigData.Expires)
-		}
-		if now.After(amzDate.Add(time.Duration(expires) * time.Second)) {
-			return nil, errors.New("s3validate: presigned URL has expired")
-		}
-	}
-
 	allowedSkew := v.AllowedClockSkew
 	if allowedSkew == 0 {
 		allowedSkew = 5 * time.Minute
 	}
-	if amzDate.Before(now.Add(-allowedSkew)) || amzDate.After(now.Add(allowedSkew)) {
+	if amzDate.After(now.Add(allowedSkew)) {
+		return nil, errors.New("s3validate: signature time outside allowed clock skew")
+	}
+	if source == SignatureSourceQuery {
+		if now.After(amzDate.Add(sigData.Expires)) {
+			return nil, errors.New("s3validate: presigned URL has expired")
+		}
+	} else if amzDate.Before(now.Add(-allowedSkew)) {
 		return nil, errors.New("s3validate: signature time outside allowed clock skew")
 	}
 
